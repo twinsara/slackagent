@@ -10,3 +10,7 @@ slack:
 
 loki:
   url: http://localhost:3100
+
+anthropic:
+  api-key: ${ANTHROPIC_API_KEY}
+  model: claude-sonnet-5-5

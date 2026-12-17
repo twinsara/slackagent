@@ -17,6 +17,8 @@ import org.springframework.stereotype.Component;
 import java.io.IOException;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -24,6 +26,7 @@ import java.util.regex.Pattern;
 public class SlackAgent {
 
     private static final Logger log = LoggerFactory.getLogger(SlackAgent.class);
+    private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
 
     private static final Pattern MENTION_BOT = Pattern.compile("<@[A-Z0-9]+>");
     private static final Pattern GREET_COMMAND = Pattern.compile("(?i)^Say hello to (.+)$");
@@ -34,14 +37,17 @@ public class SlackAgent {
     private final String botToken;
     private final String appToken;
     private final LokiClient lokiClient;
+    private final ClaudeClient claudeClient;
     private SocketModeApp socketModeApp;
 
     public SlackAgent(@Value("${SLACK_BOT_TOKEN}") String botToken,
                       @Value("${SLACK_APP_TOKEN}") String appToken,
-                      LokiClient lokiClient) {
+                      LokiClient lokiClient,
+                      ClaudeClient claudeClient) {
         this.botToken = botToken;
         this.appToken = appToken;
         this.lokiClient = lokiClient;
+        this.claudeClient = claudeClient;
     }
 
     @PostConstruct
@@ -85,6 +91,8 @@ public class SlackAgent {
                             ? "Could not find this text in the logs"
                             : "Founded in the logs:\n" + String.join("\n", lines));
                 }
+            } else if (ANALYZE_COMMAND.matcher(message).matches()) {
+                executor.submit(() -> analyze(ctx, event));
             } else {
                 log.info("Just say hello");
                 ctx.say("hi");
@@ -108,6 +116,24 @@ public class SlackAgent {
             return Optional.empty();
         }
         return Optional.of(history.getMessages().get(0).getText());
+    }
+
+    private void analyze(EventContext ctx, AppMentionEvent event) {
+        try {
+            Optional<String> previous = previousMessage(ctx, event);
+            if (previous.isEmpty()) {
+                ctx.say("Could not read previous message!");
+                return;
+            }
+            List<String> lines = lokiClient.searchLogs(previous.get(), 20);
+            if (lines.isEmpty()) {
+                ctx.say("Could not find this text in the logs!");
+                return;
+            }
+            ctx.say(claudeClient.explain(previous.get(), lines));
+        } catch (Exception e) {
+            log.error("Error while analyzing", e);
+        }
     }
 
     @PreDestroy
