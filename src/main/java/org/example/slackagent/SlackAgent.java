@@ -26,13 +26,14 @@ import java.util.regex.Pattern;
 public class SlackAgent {
 
     private static final Logger log = LoggerFactory.getLogger(SlackAgent.class);
-    private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
 
     private static final Pattern MENTION_BOT = Pattern.compile("<@[A-Z0-9]+>");
     private static final Pattern GREET_COMMAND = Pattern.compile("(?i)^Say hello to (.+)$");
     private static final Pattern REPEAT_COMMAND = Pattern.compile("(?i)^Repeat$");
     private static final Pattern LOGS_COMMAND = Pattern.compile("(?i)^logs$");
     private static final Pattern ANALYZE_COMMAND = Pattern.compile("(?i)^analyze$");
+
+    private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
 
     private final String botToken;
     private final String appToken;
@@ -57,44 +58,24 @@ public class SlackAgent {
                 .build());
 
         app.event(AppMentionEvent.class, (payload, ctx) -> {
-            String text = payload.getEvent().getText();
-            log.debug("Received mention event: {}", text);
             AppMentionEvent event = payload.getEvent();
-            String message = MENTION_BOT.matcher(text).replaceFirst("").trim();
+            log.debug("Received mention event: {}", event.getText());
+            String message = MENTION_BOT.matcher(event.getText()).replaceFirst("").trim();
 
-            Matcher matcher = GREET_COMMAND.matcher(message);
-            if (matcher.matches()) {
-                log.info("Say hello to {}", message);
-                ctx.say("hi " + matcher.group(1).trim());
+            Matcher greetMatcher = GREET_COMMAND.matcher(message);
+            if (greetMatcher.matches()) {
+                log.info("Greet command received");
+                ctx.say("hi " + greetMatcher.group(1).trim());
             } else if (REPEAT_COMMAND.matcher(message).matches()) {
-                ConversationsHistoryResponse history = ctx.client().conversationsHistory(request -> request
-                        .channel(event.getChannel())
-                        .latest(event.getTs())
-                        .inclusive(false)
-                        .limit(1));
-
-                if (history.isOk() && !history.getMessages().isEmpty()) {
-                    ctx.say(history.getMessages().get(0).getText());
-                } else {
-                    ctx.say("I couldn't find any mentions for you!");
-                }
+                Optional<String> previous = previousMessage(ctx, event);
+                ctx.say(previous.orElse("Could not read previous message!"));
             } else if (LOGS_COMMAND.matcher(message).matches()) {
                 List<String> lines = lokiClient.queryLogs("{app=\"demo\"}", 5);
                 ctx.say(lines.isEmpty() ? "No logs found" : String.join("\n", lines));
             } else if (ANALYZE_COMMAND.matcher(message).matches()) {
-                Optional<String> previous = previousMessage(ctx, event);
-                if (previous.isEmpty()) {
-                    ctx.say("Could not read previous message!");
-                } else {
-                    List<String> lines = lokiClient.searchLogs(previous.get(), 5);
-                    ctx.say(lines.isEmpty()
-                            ? "Could not find this text in the logs"
-                            : "Founded in the logs:\n" + String.join("\n", lines));
-                }
-            } else if (ANALYZE_COMMAND.matcher(message).matches()) {
                 executor.submit(() -> analyze(ctx, event));
             } else {
-                log.info("Just say hello");
+                log.info("No command matched, saying hi");
                 ctx.say("hi");
             }
             return ctx.ack();
@@ -133,6 +114,11 @@ public class SlackAgent {
             ctx.say(claudeClient.explain(previous.get(), lines));
         } catch (Exception e) {
             log.error("Error while analyzing", e);
+            try {
+                ctx.say("Something went wrong while analyzing the logs.");
+            } catch (Exception sayError) {
+                log.error("Could not report the error to Slack", sayError);
+            }
         }
     }
 
@@ -141,5 +127,6 @@ public class SlackAgent {
         if (socketModeApp != null) {
             socketModeApp.stop();
         }
+        executor.shutdown();
     }
 }
